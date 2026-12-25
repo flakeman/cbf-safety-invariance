@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this formalization, please cite it as below."
+title: "Discrete-Time Control Barrier Functions (CBF) Forward Invariance in Lean 4"
+authors:
+  - family-names: "Kulanov"
+    given-names: "Vladimir"
+version: 1.0.0
+date-released: 2026-12-25
+license: Apache-2.0
+repository-code: "https://github.com/flakeman/cbf-safety-invariance"
