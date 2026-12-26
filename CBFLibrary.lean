@@ -1,7 +1,9 @@
 import Mathlib.Analysis.Calculus.Deriv.Basic
+import Mathlib.Analysis.Calculus.Deriv.MeanValue
+import Mathlib.Analysis.SpecialFunctions.ExpDeriv
 import Mathlib.Analysis.SpecificLimits.Basic
 
-open Filter Topology
+open Filter Topology Set
 
 /-!
 # Discrete-Time Control Barrier Functions (CBF) Library
@@ -196,13 +198,93 @@ theorem cbf_robot_1d_e2e (sys : SafeLinear1D) (x0 uDes : ℝ) (hinit : x0 ≤ sy
 #print axioms cbf_composition_min
 #print axioms cbf_counterexample_alpha_gt_one
 
-/-! ### Continuous-Time Nagumo Condition & Asymptotic Closure -/
+/-! ### Continuous-Time CBF Invariance (Grönwall / Integrating Factor) & ISSf -/
 
-/-- **Continuous-time CBF boundary (Nagumo) condition**: if a differentiable barrier
-`h : ℝ → ℝ` satisfies `HasDerivAt h h' t` and the continuous-time CBF inequality
-`h' ≥ -α * h t`, then at the safety boundary `h t = 0` its derivative is non-negative (`h' ≥ 0`). -/
+/-- Integrating factor `g(t) = exp(α * t) * h(t)` has derivative `exp(α * t) * (h' t + α * h t)`. -/
+lemma hasDerivAt_integrating_factor (α : ℝ) (h h' : ℝ → ℝ) (t : ℝ)
+    (hh : HasDerivAt h (h' t) t) :
+    HasDerivAt (fun s => Real.exp (α * s) * h s)
+      (Real.exp (α * t) * (h' t + α * h t)) t := by
+  have hlin : HasDerivAt (fun s => α * s) α t := by
+    simpa using (hasDerivAt_id t).const_mul α
+  have hexp : HasDerivAt (fun s => Real.exp (α * s)) (Real.exp (α * t) * α) t :=
+    hlin.exp
+  convert hexp.mul hh using 1
+  ring
+
+/-- **Continuous-time CBF exponential lower bound (Grönwall-type lemma)**:
+if `h : ℝ → ℝ` is differentiable on `ℝ` with derivative `h'` and satisfies
+`-α * h t ≤ h' t` for all `t ∈ [0, T]`, then
+$$h(0)\,e^{-\alpha t} \le h(t) \qquad \forall t \in [0, T].$$ -/
+theorem cbf_continuous_exp_lower_bound (p : CBFParams) (h h' : ℝ → ℝ) (T : ℝ)
+    (hh : ∀ t, HasDerivAt h (h' t) t)
+    (hcbf : ∀ t ∈ Icc 0 T, -p.α * h t ≤ h' t) :
+    ∀ t ∈ Icc 0 T, h 0 * Real.exp (-p.α * t) ≤ h t := by
+  let g : ℝ → ℝ := fun s => Real.exp (p.α * s) * h s
+  have hg_deriv : ∀ t, HasDerivAt g (Real.exp (p.α * t) * (h' t + p.α * h t)) t :=
+    fun t => hasDerivAt_integrating_factor p.α h h' t (hh t)
+  have hg_diff : Differentiable ℝ g := fun t => (hg_deriv t).differentiableAt
+  have hg_mono : MonotoneOn g (Icc 0 T) := by
+    refine monotoneOn_of_deriv_nonneg (convex_Icc 0 T) ?_ ?_ ?_
+    · exact hg_diff.continuous.continuousOn
+    · exact hg_diff.differentiableOn
+    · intro t ht
+      rw [(hg_deriv t).deriv]
+      have ht' : t ∈ Icc 0 T := interior_subset ht
+      have hsum : 0 ≤ h' t + p.α * h t := by linarith [hcbf t ht']
+      exact mul_nonneg (Real.exp_pos _).le hsum
+  intro t ht
+  have hT_nn : 0 ≤ T := le_trans ht.1 ht.2
+  have hle : g 0 ≤ g t := hg_mono ⟨le_rfl, hT_nn⟩ ht ht.1
+  have hle' : h 0 ≤ Real.exp (p.α * t) * h t := by
+    simpa [g] using hle
+  have hmul := mul_le_mul_of_nonneg_right hle' (Real.exp_pos (-p.α * t)).le
+  calc
+    h 0 * Real.exp (-p.α * t)
+        ≤ Real.exp (p.α * t) * h t * Real.exp (-p.α * t) := hmul
+    _ = h t * (Real.exp (p.α * t) * Real.exp (-p.α * t)) := by ring
+    _ = h t * Real.exp (p.α * t + -p.α * t) := by rw [← Real.exp_add]
+    _ = h t := by simp
+
+/-- **Continuous-time forward invariance**:
+if `0 ≤ h 0` and `-α * h t ≤ h' t` for all `t ∈ [0, T]`, then the trajectory
+remains inside the safe set `{h ≥ 0}` for *every* `t ∈ [0, T]`. -/
+theorem cbf_continuous_forward_invariant (p : CBFParams) (h h' : ℝ → ℝ) (T : ℝ)
+    (hinit : 0 ≤ h 0)
+    (hh : ∀ t, HasDerivAt h (h' t) t)
+    (hcbf : ∀ t ∈ Icc 0 T, -p.α * h t ≤ h' t) :
+    ∀ t ∈ Icc 0 T, 0 ≤ h t := by
+  intro t ht
+  have hbound := cbf_continuous_exp_lower_bound p h h' T hh hcbf t ht
+  exact le_trans (mul_nonneg hinit (Real.exp_pos _).le) hbound
+
+/-- **Input-to-State Safety (ISSf-CBF) under bounded disturbance `d ≥ 0`**:
+if `-α * h t - d ≤ h' t` for all `t ∈ [0, T]`, then the shifted barrier satisfies
+$$(h(0) + d/\alpha)\,e^{-\alpha t} - d/\alpha \le h(t) \qquad \forall t \in [0, T].$$
+In particular, if `0 ≤ h 0`, then `-d / α ≤ h t` for all `t ∈ [0, T]`. -/
+theorem cbf_continuous_issf_bound (p : CBFParams) (h h' : ℝ → ℝ) (T d : ℝ)
+    (hh : ∀ t, HasDerivAt h (h' t) t)
+    (hcbf : ∀ t ∈ Icc 0 T, -p.α * h t - d ≤ h' t) :
+    ∀ t ∈ Icc 0 T, (h 0 + d / p.α) * Real.exp (-p.α * t) - d / p.α ≤ h t := by
+  let hShift : ℝ → ℝ := fun s => h s + d / p.α
+  have hhShift : ∀ t, HasDerivAt hShift (h' t) t := by
+    intro t
+    simpa [hShift] using (hh t).add_const (d / p.α)
+  have hcbfShift : ∀ t ∈ Icc 0 T, -p.α * hShift t ≤ h' t := by
+    intro t ht
+    dsimp only [hShift]
+    have hsimp : -p.α * (h t + d / p.α) = -p.α * h t - d := by
+      field_simp [p.hα_pos.ne']
+      ring
+    linarith [hcbf t ht, hsimp]
+  intro t ht
+  have hres := cbf_continuous_exp_lower_bound p hShift h' T hhShift hcbfShift t ht
+  dsimp only [hShift] at hres
+  linarith
+
+/-- **Continuous-time CBF boundary (Nagumo) condition**: at the safety boundary
+`h t = 0`, the continuous-time CBF inequality forces `0 ≤ h'`. -/
 theorem cbf_continuous_boundary_nonneg (p : CBFParams) (h : ℝ → ℝ) (t h' : ℝ)
-    (_hderiv : HasDerivAt h h' t)
     (hboundary : h t = 0)
     (hcbf : -p.α * h t ≤ h') :
     0 ≤ h' := by
@@ -218,6 +300,9 @@ theorem cbf_limit_safe (p : CBFParams) (h : ℕ → ℝ) (L : ℝ)
     0 ≤ L :=
   ge_of_tendsto htend (Eventually.of_forall (cbf_nat_step_safe p h hinit hstep))
 
+#print axioms cbf_continuous_exp_lower_bound
+#print axioms cbf_continuous_forward_invariant
+#print axioms cbf_continuous_issf_bound
 #print axioms cbf_continuous_boundary_nonneg
 #print axioms cbf_limit_safe
 
