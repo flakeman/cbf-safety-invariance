@@ -1,5 +1,7 @@
-import Mathlib.Basic.Real.Basic
-import Mathlib.Tactic
+import Mathlib.Analysis.Calculus.Deriv.Basic
+import Mathlib.Analysis.SpecificLimits.Basic
+
+open Filter Topology
 
 /-!
 # Discrete-Time Control Barrier Functions (CBF) Library
@@ -193,5 +195,30 @@ theorem cbf_robot_1d_e2e (sys : SafeLinear1D) (x0 uDes : ℝ) (hinit : x0 ≤ sy
 #print axioms cbf_trajectory_safe
 #print axioms cbf_composition_min
 #print axioms cbf_counterexample_alpha_gt_one
+
+/-! ### Continuous-Time Nagumo Condition & Asymptotic Closure -/
+
+/-- **Continuous-time CBF boundary (Nagumo) condition**: if a differentiable barrier
+`h : ℝ → ℝ` satisfies `HasDerivAt h h' t` and the continuous-time CBF inequality
+`h' ≥ -α * h t`, then at the safety boundary `h t = 0` its derivative is non-negative (`h' ≥ 0`). -/
+theorem cbf_continuous_boundary_nonneg (p : CBFParams) (h : ℝ → ℝ) (t h' : ℝ)
+    (_hderiv : HasDerivAt h h' t)
+    (hboundary : h t = 0)
+    (hcbf : -p.α * h t ≤ h') :
+    0 ≤ h' := by
+  rw [hboundary] at hcbf
+  linarith
+
+/-- **Asymptotic closure of the safe set**: if a discrete CBF-valid trajectory
+`h : ℕ → ℝ` starting from `0 ≤ h 0` converges to `L`, then `0 ≤ L`. -/
+theorem cbf_limit_safe (p : CBFParams) (h : ℕ → ℝ) (L : ℝ)
+    (hinit : 0 ≤ h 0)
+    (hstep : ∀ t, cbfStepValid p (h t) (h (t + 1)))
+    (htend : Tendsto h atTop (𝓝 L)) :
+    0 ≤ L :=
+  ge_of_tendsto htend (Eventually.of_forall (cbf_nat_step_safe p h hinit hstep))
+
+#print axioms cbf_continuous_boundary_nonneg
+#print axioms cbf_limit_safe
 
 end RoboticsCBF
